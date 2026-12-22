@@ -529,6 +529,12 @@ class MoleculeStore:
 
         mapping = defaultdict(list)
 
+        with self._get_session() as db:
+            already_minimized = {
+                qcarchive_id
+                for (qcarchive_id,) in db.db.query(DBMMConformerRecord.qcarchive_id).filter_by(force_field=force_field)
+            }
+
         for inchi_key in inchi_keys:
             molecule_id = self.get_molecule_id_by_inchi_key(inchi_key)
 
@@ -548,13 +554,8 @@ class MoleculeStore:
                 ]
 
                 for qm_conformer in qm_conformers:
-                    if not db._mm_conformer_already_exists(
-                        qcarchive_id=qm_conformer["qcarchive_id"],
-                        force_field=force_field,
-                    ):
+                    if qm_conformer["qcarchive_id"] not in already_minimized:
                         mapping[inchi_key].append(qm_conformer)
-                    else:
-                        pass
 
         return mapping
 
