@@ -280,8 +280,8 @@ def get_internal_coordinates(
 
     for _type in _types:
         try:
-            reference_values: dict = key_func_mapping[_type](reference_molecule)  # type: ignore[assignment]
-            target_values: dict = key_func_mapping[_type](target_molecule)  # type: ignore[assignment]
+            reference_values: dict = key_func_mapping[_type](reference_molecule)
+            target_values: dict = key_func_mapping[_type](target_molecule)
 
             assert reference_values.keys() == target_values.keys()
 
