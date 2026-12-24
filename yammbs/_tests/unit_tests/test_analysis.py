@@ -11,7 +11,9 @@ from yammbs.analysis import (
     get_internal_coordinate_rmsds,
     get_internal_coordinates,
     get_rmsd,
+    get_rmsds,
     get_tfd,
+    get_tfds,
 )
 
 
@@ -117,6 +119,27 @@ class TestAnalysis:
         )
 
         assert last_first == first_last
+
+    @pytest.mark.parametrize("batched, single", [(get_rmsds, get_rmsd), (get_tfds, get_tfd)])
+    def test_batched_matches_single(self, allicin, conformers, batched, single):
+        references, targets = conformers[:-1], conformers[1:]
+
+        assert batched(allicin, references, targets) == [
+            single(allicin, reference, target) for reference, target in zip(references, targets)
+        ]
+
+    def test_tfds_match_rdkit(self, allicin, conformers):
+        """The torsions and weights cached in `get_tfds` should not change the result from RDKit's own wrapper."""
+        from rdkit.Chem.TorsionFingerprints import GetTFDBetweenMolecules
+
+        rdmol = Molecule(allicin)
+        rdmol._conformers = [*conformers]
+        rdmol = rdmol.to_rdkit()
+
+        assert get_tfds(allicin, conformers[:-1], conformers[1:]) == [
+            GetTFDBetweenMolecules(rdmol, rdmol, confId1=index, confId2=index + 1)
+            for index in range(len(conformers) - 1)
+        ]
 
 
 class TestgeomeTRICEdgeCases:
