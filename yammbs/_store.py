@@ -31,8 +31,8 @@ from yammbs.analysis import (
     RMSDCollection,
     TFDCollection,
     get_internal_coordinate_rmsds,
-    get_rmsd,
-    get_tfd,
+    get_rmsds,
+    get_tfds,
 )
 from yammbs.checkmol import ChemicalEnvironment
 from yammbs.exceptions import DatabaseExistsError
@@ -529,6 +529,12 @@ class MoleculeStore:
 
         mapping = defaultdict(list)
 
+        with self._get_session() as db:
+            already_minimized = {
+                qcarchive_id
+                for (qcarchive_id,) in db.db.query(DBMMConformerRecord.qcarchive_id).filter_by(force_field=force_field)
+            }
+
         for inchi_key in inchi_keys:
             molecule_id = self.get_molecule_id_by_inchi_key(inchi_key)
 
@@ -548,13 +554,8 @@ class MoleculeStore:
                 ]
 
                 for qm_conformer in qm_conformers:
-                    if not db._mm_conformer_already_exists(
-                        qcarchive_id=qm_conformer["qcarchive_id"],
-                        force_field=force_field,
-                    ):
+                    if qm_conformer["qcarchive_id"] not in already_minimized:
                         mapping[inchi_key].append(qm_conformer)
-                    else:
-                        pass
 
         return mapping
 
@@ -731,17 +732,11 @@ class MoleculeStore:
 
             molecule = self._get_molecule_by_inchi_key(inchi_key)
 
-            for qm, mm, id in zip(
-                qm_conformers,
-                mm_conformers,
+            for id, rmsd in zip(
                 qcarchive_ids,
+                get_rmsds(molecule, qm_conformers, mm_conformers),
             ):
-                rmsds.append(
-                    RMSD(
-                        qcarchive_id=id,
-                        rmsd=get_rmsd(molecule, qm, mm),
-                    ),
-                )
+                rmsds.append(RMSD(qcarchive_id=id, rmsd=rmsd))
 
         return rmsds
 
@@ -819,20 +814,14 @@ class MoleculeStore:
 
             molecule = self._get_molecule_by_inchi_key(inchi_key)
 
-            for qm, mm, id in zip(
-                qm_conformers,
-                mm_conformers,
-                qcarchive_ids,
-            ):
-                try:
-                    tfds.append(
-                        TFD(
-                            qcarchive_id=id,
-                            tfd=get_tfd(molecule, qm, mm),
-                        ),
-                    )
-                except Exception as e:
-                    LOGGER.warning(f"Molecule {inchi_key} failed with {e!s}")
+            try:
+                for id, tfd in zip(
+                    qcarchive_ids,
+                    get_tfds(molecule, qm_conformers, mm_conformers),
+                ):
+                    tfds.append(TFD(qcarchive_id=id, tfd=tfd))
+            except Exception as e:
+                LOGGER.warning(f"Molecule {inchi_key} failed with {e!s}")
 
         return tfds
 

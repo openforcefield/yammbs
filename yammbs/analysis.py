@@ -1,5 +1,6 @@
 """Analysis routines for optimizations."""
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import numpy
@@ -121,27 +122,38 @@ class TFDCollection(list):
         self.to_dataframe().to_csv(path)
 
 
+def _copy_with_conformer(molecule: Molecule, conformer: Array) -> Molecule:
+    """Copy a molecule, replacing any conformers it has with the given one."""
+    molecule = Molecule(molecule)
+    molecule.clear_conformers()
+    molecule.add_conformer(Quantity(conformer, "angstrom"))
+
+    return molecule
+
+
 def get_rmsd(
     molecule: Molecule,
     reference: Array,
     target: Array,
 ) -> float:
     """Compute the RMSD between two sets of coordinates."""
-    molecule1 = Molecule(molecule)
-    molecule2 = Molecule(molecule)
+    return get_rmsds(molecule, [reference], [target])[0]
 
-    for molecule in (molecule1, molecule2):
-        if molecule.conformers is not None:
-            molecule.conformers.clear()
 
-    molecule1.add_conformer(Quantity(reference, "angstrom"))
+def get_rmsds(
+    molecule: Molecule,
+    references: Sequence[Array],
+    targets: Sequence[Array],
+) -> list[float]:
+    """Compute the RMSD between each pair of reference and target coordinates of one molecule.
 
-    molecule2.add_conformer(Quantity(target, "angstrom"))
-
+    The molecule is only converted to an OpenEye or RDKit molecule once, so this is faster than calling `get_rmsd` on
+    each pair.
+    """
     try:
-        return _get_rmsd_openeye(molecule1, molecule2)
+        return _get_rmsds_openeye_arrays(molecule, references, targets)
     except (ImportError, LicenseError):
-        return _get_rmsd_rdkit(molecule1, molecule2)
+        return _get_rmsds_rdkit_arrays(molecule, references, targets)
 
 
 def _get_rmsd_openeye(
@@ -149,17 +161,31 @@ def _get_rmsd_openeye(
     molecule2: Molecule,
 ) -> float:
     """Compute the RMSD between two molecules with OpenEye."""
+    return _get_rmsds_openeye_arrays(molecule1, molecule1.conformers, molecule2.conformers)[0]
+
+
+def _get_rmsds_openeye_arrays(
+    molecule: Molecule,
+    references: Sequence[Array],
+    targets: Sequence[Array],
+) -> list[float]:
+    """Compute the RMSD between pairs of coordinates with OpenEye."""
     from openeye import oechem
 
-    # oechem appears to not support named arguments, but it's hard to tell
-    # since the Python API is not documented
-    return oechem.OERMSD(
-        molecule1.to_openeye(),
-        molecule2.to_openeye(),
-        True,
-        True,
-        True,
-    )
+    reference_molecule = _copy_with_conformer(molecule, references[0]).to_openeye()
+    target_molecule = oechem.OEMol(reference_molecule)
+
+    rmsds = list()
+
+    for reference, target in zip(references, targets):
+        reference_molecule.SetCoords(oechem.OEFloatArray(Quantity(reference, "angstrom").m.flatten()))
+        target_molecule.SetCoords(oechem.OEFloatArray(Quantity(target, "angstrom").m.flatten()))
+
+        # oechem appears to not support named arguments, but it's hard to tell
+        # since the Python API is not documented
+        rmsds.append(oechem.OERMSD(reference_molecule, target_molecule, True, True, True))
+
+    return rmsds
 
 
 def _get_rmsd_rdkit(
@@ -167,13 +193,30 @@ def _get_rmsd_rdkit(
     molecule2: Molecule,
 ) -> float:
     """Compute the RMSD between two molecules with RDKit."""
+    return _get_rmsds_rdkit_arrays(molecule1, molecule1.conformers, molecule2.conformers)[0]
+
+
+def _get_rmsds_rdkit_arrays(
+    molecule: Molecule,
+    references: Sequence[Array],
+    targets: Sequence[Array],
+) -> list[float]:
+    """Compute the RMSD between pairs of coordinates with RDKit."""
+    from rdkit.Chem import Mol
     from rdkit.Chem.rdMolAlign import GetBestRMS
     from rdkit.Chem.rdmolops import RemoveHs
 
-    rdmol1 = RemoveHs(molecule1.to_rdkit(), updateExplicitCount=True)
-    rdmol2 = RemoveHs(molecule2.to_rdkit(), updateExplicitCount=True)
+    rdmol = _copy_with_conformer(molecule, references[0]).to_rdkit()
 
-    return GetBestRMS(rdmol1, rdmol2)
+    def _without_hydrogens(coordinates: Array) -> Mol:
+        rdmol.GetConformer().SetPositions(Quantity(coordinates, "angstrom").m)
+
+        return RemoveHs(rdmol, updateExplicitCount=True)
+
+    return [
+        GetBestRMS(_without_hydrogens(reference), _without_hydrogens(target))
+        for reference, target in zip(references, targets)
+    ]
 
 
 def get_internal_coordinates(
@@ -237,8 +280,8 @@ def get_internal_coordinates(
 
     for _type in _types:
         try:
-            reference_values: dict = key_func_mapping[_type](reference_molecule)  # type: ignore[assignment]
-            target_values: dict = key_func_mapping[_type](target_molecule)  # type: ignore[assignment]
+            reference_values: dict = key_func_mapping[_type](reference_molecule)
+            target_values: dict = key_func_mapping[_type](target_molecule)
 
             assert reference_values.keys() == target_values.keys()
 
@@ -387,22 +430,31 @@ def get_tfd(
     target: Array,
 ) -> float:
     """Get the torsion fingerprint deviation between two conformers of one molecule."""
+    return get_tfds(molecule, [reference], [target])[0]
 
-    def _rdmol(
-        molecule: Molecule,
-        conformer: Array,
-    ):
-        molecule = Molecule(molecule)
-        if molecule.conformers is not None:
-            molecule.conformers.clear()
 
-        molecule.add_conformer(Quantity(conformer, "angstrom"))
+def get_tfds(
+    molecule: Molecule,
+    references: Sequence[Array],
+    targets: Sequence[Array],
+) -> list[float]:
+    """Get the torsion fingerprint deviation between each pair of reference and target conformers of one molecule.
 
-        return molecule.to_rdkit()
-
+    The RDKit molecule, torsions, and torsion weights only depend on the molecular graph, so they are only computed
+    once. This is otherwise equivalent to calling `TorsionFingerprints.GetTFDBetweenMolecules` on each pair.
+    """
     from rdkit.Chem import TorsionFingerprints
 
-    return TorsionFingerprints.GetTFDBetweenMolecules(
-        _rdmol(molecule, reference),
-        _rdmol(molecule, target),
-    )
+    rdmol = _copy_with_conformer(molecule, references[0]).to_rdkit()
+    torsions, ring_torsions = TorsionFingerprints.CalculateTorsionLists(rdmol)
+    weights = TorsionFingerprints.CalculateTorsionWeights(rdmol)
+
+    def _torsion_angles(coordinates: Array) -> list:
+        rdmol.GetConformer().SetPositions(Quantity(coordinates, "angstrom").m)
+
+        return TorsionFingerprints.CalculateTorsionAngles(rdmol, torsions, ring_torsions)
+
+    return [
+        TorsionFingerprints.CalculateTFD(_torsion_angles(reference), _torsion_angles(target), weights=weights)
+        for reference, target in zip(references, targets)
+    ]
