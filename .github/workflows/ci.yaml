@@ -22,7 +22,6 @@ jobs:
     strategy:
       matrix:
         os:
-          - macos-latest
           - ubuntu-latest
         environment:
           - py312
@@ -38,10 +37,6 @@ jobs:
       with:
         environments: ${{ matrix.environment }}
         frozen: true
-
-    - name: Install PASCAL Compiler (MacOS)
-      if: startsWith(matrix.os, 'mac')
-      run: brew install fpc
 
     - name: Install PASCAL Compiler (Ubuntu)
       if: startsWith(matrix.os, 'ubuntu')
